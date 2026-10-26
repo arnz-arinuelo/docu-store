@@ -331,26 +331,33 @@ class Settings(BaseSettings):
         """USER_LLM_KEYS_ENABLED=true needs a Fernet key; fail every process at import,
         where the API lifespan's best-effort try/except cannot swallow it.
         """
-        if not self.user_llm_keys_enabled:
-            return self
-        from cryptography.fernet import Fernet
+        if self.user_llm_keys_enabled:
+            from cryptography.fernet import Fernet
 
-        hint = (
-            "python -c 'from cryptography.fernet import Fernet; "
-            "print(Fernet.generate_key().decode())'"
-        )
-        if not self.user_llm_keys_secret:
-            msg = f"USER_LLM_KEYS_SECRET is required when USER_LLM_KEYS_ENABLED=true. Generate one: {hint}"
+            hint = (
+                "python -c 'from cryptography.fernet import Fernet; "
+                "print(Fernet.generate_key().decode())'"
+            )
+            if not self.user_llm_keys_secret:
+                msg = (
+                    "USER_LLM_KEYS_SECRET is required when USER_LLM_KEYS_ENABLED=true. "
+                    f"Generate one: {hint}"
+                )
+                raise ValueError(msg)
+            try:
+                Fernet(self.user_llm_keys_secret)
+            except ValueError as exc:
+                msg = f"USER_LLM_KEYS_SECRET is not a valid Fernet key. Generate one: {hint}"
+                raise ValueError(msg) from exc
+
+        uses_foundry = "azure_foundry" in (self.llm_provider, self.chat_llm_provider)
+        if uses_foundry and not self.azure_foundry_endpoint:
+            msg = "AZURE_FOUNDRY_ENDPOINT is required when using azure_foundry."
             raise ValueError(msg)
-        try:
-            Fernet(self.user_llm_keys_secret)
-        except ValueError as exc:
-            msg = f"USER_LLM_KEYS_SECRET is not a valid Fernet key. Generate one: {hint}"
-            raise ValueError(msg) from exc
         return self
 
     # LLM (shared infrastructure — used by summarization and future features)
-    llm_provider: Literal["ollama", "openai", "anthropic", "gemini"] = Field(
+    llm_provider: Literal["ollama", "openai", "anthropic", "gemini", "azure_foundry"] = Field(
         default="ollama",
         validation_alias="LLM_PROVIDER",
     )
@@ -368,6 +375,18 @@ class Settings(BaseSettings):
         validation_alias="LLM_API_KEY",
         description="API key for cloud LLM providers (OpenAI, Gemini). Not needed for Ollama.",
     )
+    azure_foundry_endpoint: str | None = Field(
+        default=None,
+        validation_alias="AZURE_FOUNDRY_ENDPOINT",
+        description="Azure OpenAI resource endpoint (e.g. https://<account>.openai.azure.com/); "
+        "the versionless /openai/v1/ path is appended. Authentication uses AKS Workload Identity.",
+    )
+    azure_foundry_request_timeout_seconds: float = Field(
+        default=60.0,
+        gt=0,
+        validation_alias="AZURE_FOUNDRY_REQUEST_TIMEOUT_SECONDS",
+        description="Per-request timeout for Azure AI Foundry calls.",
+    )
     llm_temperature: float = Field(
         default=0.1,
         validation_alias="LLM_TEMPERATURE",
@@ -383,7 +402,9 @@ class Settings(BaseSettings):
     )
 
     # Chat LLM (separate from batch LLM — allows different model/temperature for interactive chat)
-    chat_llm_provider: Literal["ollama", "openai", "anthropic", "gemini"] | None = Field(
+    chat_llm_provider: (
+        Literal["ollama", "openai", "anthropic", "gemini", "azure_foundry"] | None
+    ) = Field(
         default=None,
         validation_alias="CHAT_LLM_PROVIDER",
         description="LLM provider for chat. Falls back to llm_provider if not set.",
